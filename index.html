@@ -33,10 +33,11 @@ const googleProvider = new GoogleAuthProvider();
 // ── ESTADO GLOBAL ──
 let currentUser = null;
 let DB = {
-  filamentos: [], insumos: [], impressoras: [], trabalhos: [],
+  filamentos: [], insumos: [], impressoras: [], trabalhos: [], clientes: [], encomendas: [],
   config: {
     moeda: 'EUR', impostoNome: 'IVA', impostoTaxa: 23,
-    kwh: 0.22, maoDeObra: 5, margemPadrao: 40, nomeNegocio: 'Minha Impressora 3D'
+    kwh: 0.22, maoDeObra: 5, margemPadrao: 40, nomeNegocio: 'Minha Impressora 3D',
+    ivaAtivoPadrao: true, reservaFalhas: true
   }
 };
 
@@ -49,8 +50,8 @@ const MOEDAS = {
 let currentPeriod = 'mes';
 let insumoFilter = '';
 let editTrabalhoId = null;
-let taxToggleOn = false;
-let calcTaxOn = false;
+let taxToggleOn = true;
+let calcTaxOn = true;
 let atacadoOn = false;
 let dashChartInstance = null;
 let filamentosRows = [];
@@ -68,12 +69,8 @@ function configDoc() {
 }
 
 async function saveCollection(colName, items) {
-  const col = userCol(colName);
-  const existing = await getDocs(col);
-  const deletions = existing.docs.map(d => deleteDoc(d.ref));
-  await Promise.all(deletions);
-  const saves = items.map(item => setDoc(userDoc(colName, item.id), item));
-  await Promise.all(saves);
+  // Upsert only: never erase an entire collection as a side effect of saving.
+  await Promise.all(items.map(item => setDoc(userDoc(colName, item.id), item)));
 }
 
 async function loadCollection(colName) {
@@ -88,6 +85,8 @@ async function saveDB() {
       saveCollection('insumos', DB.insumos),
       saveCollection('impressoras', DB.impressoras),
       saveCollection('trabalhos', DB.trabalhos),
+      saveCollection('clientes', DB.clientes),
+      saveCollection('encomendas', DB.encomendas),
       setDoc(configDoc(), DB.config)
     ]);
   } catch(e) { console.error('Erro ao salvar:', e); toast('Erro ao salvar dados','error'); }
@@ -112,17 +111,21 @@ async function saveConfig() {
 async function loadDB() {
   showLoading(true);
   try {
-    const [fils, ins, imps, trabs, cfgSnap] = await Promise.all([
+    const [fils, ins, imps, trabs, clientes, encomendas, cfgSnap] = await Promise.all([
       loadCollection('filamentos'),
       loadCollection('insumos'),
       loadCollection('impressoras'),
       loadCollection('trabalhos'),
+      loadCollection('clientes'),
+      loadCollection('encomendas'),
       getDoc(configDoc())
     ]);
     DB.filamentos = fils;
     DB.insumos = ins;
     DB.impressoras = imps;
     DB.trabalhos = trabs;
+    DB.clientes = clientes;
+    DB.encomendas = encomendas;
     if (cfgSnap.exists()) DB.config = { ...DB.config, ...cfgSnap.data() };
 
     // Dados de exemplo se vazio
@@ -300,7 +303,7 @@ function setAuthLoading(on) {
 // ── NAVEGAÇÃO ──
 const pageTitles = {
   dashboard:'Dashboard', trabalhos:'Trabalhos', 'novo-trabalho':'Novo Trabalho',
-  calculadora:'Calculadora Rápida', materiais:'Materiais', insumos:'Insumos',
+  calculadora:'Calculadora Rápida', clientes:'Clientes', encomendas:'Encomendas', materiais:'Materiais', insumos:'Insumos',
   impressoras:'Impressoras', relatorios:'Relatórios', configuracoes:'Configurações'
 };
 
@@ -313,10 +316,13 @@ window.goTo = function(page) {
   document.getElementById('headerTitle').textContent = pageTitles[page] || page;
   if (page === 'dashboard') renderDashboard();
   if (page === 'trabalhos') renderTrabalhos();
+  if (page === 'clientes') renderClientes();
+  if (page === 'encomendas') renderEncomendas();
   if (page === 'materiais') renderFilamentos();
   if (page === 'insumos') renderInsumos();
   if (page === 'impressoras') renderImpressoras();
   if (page === 'novo-trabalho' && !editTrabalhoId) limparFormTrabalho();
+  if (page === 'novo-trabalho') { const dl=document.getElementById('listaClientesTrabalho'); if(dl)dl.innerHTML=DB.clientes.map(c=>`<option value="${c.nome}"></option>`).join(''); }
   if (page === 'calculadora') renderCalcDropdowns();
   if (page === 'configuracoes') loadConfigForm();
   closeSidebar();
@@ -347,9 +353,9 @@ window.salvarConfigExplicito = async function() {
   DB.config.moeda = document.getElementById('cfg-moeda').value;
   DB.config.impostoNome = document.getElementById('cfg-imposto-nome').value || 'IVA';
   DB.config.impostoTaxa = parseFloat(document.getElementById('cfg-imposto-taxa').value) || 0;
-  DB.config.kwh = parseFloat(document.getElementById('cfg-kwh').value) || 0.22;
+  DB.config.kwh = Math.max(0,parseFloat(document.getElementById('cfg-kwh').value) || 0);
   DB.config.maoDeObra = parseFloat(document.getElementById('cfg-mao').value) || 0;
-  DB.config.margemPadrao = parseFloat(document.getElementById('cfg-margem').value) || 40;
+  DB.config.margemPadrao = Math.max(0,parseFloat(document.getElementById('cfg-margem').value) || 0);
   DB.config.nomeNegocio = document.getElementById('cfg-nome').value;
   await saveConfig();
   updateGlobalCurrency();
@@ -621,7 +627,7 @@ function renderImpressoras() {
     <td class="mono">${fmt(i.preco)}</td><td class="mono">${i.vidaUtil}h</td>
     <td class="mono">${i.potencia}W</td>
     <td class="mono">${fmt(i.depreciacaoPorH)}/h</td>
-    <td class="mono">${fmt(i.custEletricoH)}/h</td>
+    <td class="mono">${fmt((Math.max(0,i.potencia||0)/1000*DB.config.kwh))}/h</td>
     <td><div class="flex gap-8">
       <button class="btn btn-secondary btn-sm btn-icon" onclick="openModalImpressora('${i.id}')"><i data-lucide="square-pen" class="icon"></i></button>
       <button class="btn btn-danger btn-sm btn-icon" onclick="deletarImpressora('${i.id}')"><i data-lucide="trash-2" class="icon"></i></button>
@@ -643,8 +649,8 @@ window.limparFormTrabalho = function() {
   document.getElementById('tj-status').value='Pendente';
   document.getElementById('tj-margem').value=DB.config.margemPadrao;
   document.getElementById('margemLabel').textContent=DB.config.margemPadrao;
-  taxToggleOn=false;
-  document.getElementById('taxToggle').className='toggle';
+  taxToggleOn=true;
+  document.getElementById('taxToggle').className='toggle on';
   atacadoOn=false;
   document.getElementById('atacadoToggle').className='toggle';
   document.getElementById('atacadoQtdField').style.display='none';
@@ -788,58 +794,84 @@ window.toggleAtacado = function() {
   calcTrabalho();
 };
 
+function calcularPreco(custoProducao, frete, margemPct, marketplacePct, ivaPct, aplicarIVA) {
+  const margem = Number(margemPct) / 100;
+  const marketplace = Number(marketplacePct) / 100;
+  const iva = aplicarIVA ? Number(ivaPct) / 100 : 0;
+  if (![custoProducao, frete, margem, marketplace, iva].every(Number.isFinite) || custoProducao < 0 || frete < 0 || margem < 0 || margem >= 1 || marketplace < 0 || marketplace >= 1 || margem + marketplace >= 1 || iva < 0 || iva >= 1) {
+    return { valido:false, erro:'Verifique margem, comissão e IVA. A margem + comissão deve ser inferior a 100%.', custoTotal:custoProducao+frete };
+  }
+  const custoTotal = custoProducao + frete;
+  // Margem pretendida calculada sobre a receita líquida de IVA, após comissão.
+  const precoLiquido = custoTotal / (1 - margem - marketplace);
+  const comissao = precoLiquido * marketplace;
+  const lucro = precoLiquido - comissao - custoTotal;
+  const valorIVA = precoLiquido * iva;
+  return { valido:true, custoTotal, precoLiquido, comissao, lucro, valorIVA, precoFinal:precoLiquido+valorIVA, margemReal:custoTotal>0?lucro/(precoLiquido||1):0 };
+}
+
 window.calcTrabalho = function() {
   const h=parseFloat(document.getElementById('tj-tempo-h').value)||0;
   const m=parseFloat(document.getElementById('tj-tempo-m').value)||0;
   const totalH=h+m/60;
-  const falha=(parseFloat(document.getElementById('tj-falha').value)||0)/100;
+  const falhaPct=Math.min(99,Math.max(0,parseFloat(document.getElementById('tj-falha').value)||0));
+  const falha=falhaPct/100;
   const posMin=parseFloat(document.getElementById('tj-pos').value)||0;
-  const frete=parseFloat(document.getElementById('tj-frete').value)||0;
-  const marketplace=(parseFloat(document.getElementById('tj-marketplace').value)||0)/100;
-  const margem=(parseFloat(document.getElementById('tj-margem').value)||40)/100;
+  const frete=Math.max(0,parseFloat(document.getElementById('tj-frete').value)||0);
+  const marketplace=Math.max(0,parseFloat(document.getElementById('tj-marketplace').value)||0);
+  const margemRaw=document.getElementById('tj-margem').value;
+  const margem=margemRaw===''?DB.config.margemPadrao:Math.max(0,parseFloat(margemRaw)||0);
   const impId=document.getElementById('tj-impressora').value;
   const imp=DB.impressoras.find(x=>x.id===impId);
   const qtd=atacadoOn?Math.max(1,parseInt(document.getElementById('tj-atacado-qtd').value)||1):1;
-  const custoFil=filamentosRows.reduce((a,r)=>a+calcFilCost(r)*(1+falha),0);
-  const custoIns=insumosRows.reduce((a,r)=>a+calcInsCost(r),0);
-  const custoElet=imp?imp.custEletricoH*totalH:0;
-  const custoDepr=imp?imp.depreciacaoPorH*totalH:0;
-  const custoMao=DB.config.maoDeObra*(posMin/60);
-  const custoUnitario=custoFil+custoIns+custoElet+custoDepr+custoMao;
+  const filBase=filamentosRows.reduce((a,r)=>a+calcFilCost(r),0);
+  const insBase=insumosRows.reduce((a,r)=>a+calcInsCost(r),0);
+  const eletBase=imp?(Math.max(0,imp.potencia||0)/1000*DB.config.kwh)*totalH:(imp?imp.custEletricoH*totalH:0);
+  const deprBase=imp?(imp.depreciacaoPorH||0)*totalH:0;
+  const maoBase=Math.max(0,DB.config.maoDeObra||0)*(posMin/60);
+  const fatorFalha=1/(1-falha);
+  const custoFil=filBase*fatorFalha, custoIns=insBase*fatorFalha, custoElet=eletBase*fatorFalha, custoDepr=deprBase*fatorFalha, custoMao=maoBase*fatorFalha;
+  const custoProducao=(filBase+insBase+eletBase+deprBase+maoBase)*fatorFalha;
+  const custoUnitario=custoProducao;
   const custoTotal=custoUnitario*qtd+frete;
-  const precoMargem=margem<1?custoTotal/(1-margem):custoTotal*2;
-  const precoMkt=marketplace>0?precoMargem/(1-marketplace):precoMargem;
-  const taxa=taxToggleOn?DB.config.impostoTaxa/100:0;
-  const precoFinal=precoMkt*(1+taxa);
+  const prec=calcularPreco(custoProducao*qtd,frete,margem,marketplace,taxToggleOn?DB.config.impostoTaxa:0,taxToggleOn);
+  const precoFinal=prec.valido?prec.precoFinal:0;
   const precoUnitario=precoFinal/qtd;
-  const suf=qtd>1?' (unid.)':'';
+  const suf=qtd>1?' (lote)':'';
   document.getElementById('breakdownTrabalho').innerHTML=`
-    <div class="breakdown-row"><span>Filamentos${suf}</span><span class="mono">${fmt(custoFil)}</span></div>
-    <div class="breakdown-row"><span>Insumos${suf}</span><span class="mono">${fmt(custoIns)}</span></div>
-    <div class="breakdown-row"><span>Eletricidade${suf}</span><span class="mono">${fmt(custoElet)}</span></div>
-    <div class="breakdown-row"><span>Depreciação${suf}</span><span class="mono">${fmt(custoDepr)}</span></div>
-    <div class="breakdown-row"><span>Mão de Obra${suf}</span><span class="mono">${fmt(custoMao)}</span></div>
-    ${qtd>1?`<div class="breakdown-row"><span>Custo Unitário</span><span class="mono">${fmt(custoUnitario)}</span></div>
-    <div class="breakdown-row"><span>Quantidade (Atacado)</span><span class="mono">× ${qtd}</span></div>`:''}
+    <div class="breakdown-row"><span>Filamentos${suf}</span><span class="mono">${fmt(custoFil*qtd)}</span></div>
+    <div class="breakdown-row"><span>Insumos${suf}</span><span class="mono">${fmt(custoIns*qtd)}</span></div>
+    <div class="breakdown-row"><span>Eletricidade${suf}</span><span class="mono">${fmt(custoElet*qtd)}</span></div>
+    <div class="breakdown-row"><span>Depreciação${suf}</span><span class="mono">${fmt(custoDepr*qtd)}</span></div>
+    <div class="breakdown-row"><span>Mão de Obra${suf}</span><span class="mono">${fmt(custoMao*qtd)}</span></div>
+    <div class="breakdown-row"><span>Falhas previstas (${falhaPct}%)</span><span class="mono">${fmt((custoProducao-(filBase+insBase+eletBase+deprBase+maoBase))*qtd)}</span></div>
+    ${qtd>1?`<div class="breakdown-row"><span>Custo unitário</span><span class="mono">${fmt(custoUnitario)}</span></div><div class="breakdown-row"><span>Quantidade</span><span class="mono">× ${qtd}</span></div>`:''}
     <div class="breakdown-row"><span>Frete${qtd>1?' (total do lote)':''}</span><span class="mono">${fmt(frete)}</span></div>
-    <div class="breakdown-row total"><span>CUSTO TOTAL${qtd>1?' (LOTE)':''}</span><span class="mono">${fmt(custoTotal)}</span></div>`;
-  document.getElementById('precoResult').innerHTML=`
-    <div class="breakdown-row"><span>Break-even</span><span class="mono">${fmt(custoTotal)}</span></div>
-    <div class="breakdown-row"><span>Com margem (${Math.round(margem*100)}%)</span><span class="mono">${fmt(precoMargem)}</span></div>
-    ${marketplace>0?`<div class="breakdown-row"><span>Com marketplace</span><span class="mono">${fmt(precoMkt)}</span></div>`:''}
-    ${taxToggleOn?`<div class="breakdown-row"><span>Com ${DB.config.impostoNome} (${DB.config.impostoTaxa}%)</span><span class="mono">${fmt(precoFinal)}</span></div>`:''}
-    <div class="breakdown-row total"><span>PREÇO SUGERIDO${qtd>1?' (LOTE)':''}</span><span class="mono text-orange">${fmt(precoFinal)}</span></div>
-    ${qtd>1?`<div class="breakdown-row"><span>Preço Sugerido / Unidade</span><span class="mono text-orange">${fmt(precoUnitario)}</span></div>`:''}`;
-  return {custoTotal,precoFinal,custoUnitario,precoUnitario,qtd,atacado:atacadoOn};
+    <div class="breakdown-row total"><span>CUSTO TOTAL${suf}</span><span class="mono">${fmt(custoTotal)}</span></div>`;
+  document.getElementById('precoResult').innerHTML=prec.valido?`
+    <div class="breakdown-row"><span>Preço sem IVA</span><span class="mono">${fmt(prec.precoLiquido)}</span></div>
+    ${marketplace>0?`<div class="breakdown-row"><span>Comissão estimada</span><span class="mono">${fmt(prec.comissao)}</span></div>`:''}
+    ${taxToggleOn?`<div class="breakdown-row"><span>${DB.config.impostoNome} (${DB.config.impostoTaxa}%)</span><span class="mono">${fmt(prec.valorIVA)}</span></div>`:''}
+    <div class="breakdown-row"><span>Lucro estimado</span><span class="mono">${fmt(prec.lucro)}</span></div>
+    <div class="breakdown-row total"><span>PREÇO FINAL${qtd>1?' (LOTE)':''}</span><span class="mono text-orange">${fmt(precoFinal)}</span></div>
+    ${qtd>1?`<div class="breakdown-row"><span>Preço por unidade</span><span class="mono text-orange">${fmt(precoUnitario)}</span></div>`:''}`:`<div class="alert alert-danger">${prec.erro}</div>`;
+  return {custoTotal,precoFinal,custoUnitario,precoUnitario,qtd,atacado:atacadoOn,precoLiquido:prec.precoLiquido||0,comissao:prec.comissao||0,lucro:prec.lucro||0,iva:prec.valorIVA||0};
 };
 
 window.salvarTrabalho = async function() {
   const nome=document.getElementById('tj-nome').value.trim();
   if (!nome){toast('Informe o nome do trabalho','error');return;}
   const calc=calcTrabalho();
+  if(calc.custoTotal>0 && calc.precoFinal<=0){toast('Corrija os percentuais antes de salvar o trabalho.','error');return;}
+  const precoVendaInformado=parseFloat(document.getElementById('tj-preco-venda').value);
+  const precoVendaFinal=Number.isFinite(precoVendaInformado)&&precoVendaInformado>0?precoVendaInformado:calc.precoFinal;
+  const ivaFactor=taxToggleOn?1+(DB.config.impostoTaxa/100):1;
+  const precoLiquidoReal=precoVendaFinal/ivaFactor;
+  const comissaoReal=precoLiquidoReal*((parseFloat(document.getElementById('tj-marketplace').value)||0)/100);
+  const lucroReal=precoLiquidoReal-comissaoReal-calc.custoTotal;
   const obj={
     id:editTrabalhoId||uid(),
-    nome, cliente:document.getElementById('tj-cliente').value,
+    nome, cliente:document.getElementById('tj-cliente').value, clienteId:(DB.clientes.find(c=>c.nome.toLowerCase()===document.getElementById('tj-cliente').value.trim().toLowerCase())||{}).id||null,
     data:document.getElementById('tj-data').value||new Date().toISOString().split('T')[0],
     impressoraId:document.getElementById('tj-impressora').value,
     tempoH:parseFloat(document.getElementById('tj-tempo-h').value)||0,
@@ -848,7 +880,7 @@ window.salvarTrabalho = async function() {
     posMin:parseFloat(document.getElementById('tj-pos').value)||0,
     frete:parseFloat(document.getElementById('tj-frete').value)||0,
     marketplace:parseFloat(document.getElementById('tj-marketplace').value)||0,
-    margem:parseFloat(document.getElementById('tj-margem').value)||40,
+    margem:document.getElementById('tj-margem').value===''?DB.config.margemPadrao:Math.max(0,parseFloat(document.getElementById('tj-margem').value)||0),
     obs:document.getElementById('tj-obs').value,
     status:document.getElementById('tj-status').value,
     atacado:calc.atacado,
@@ -856,23 +888,26 @@ window.salvarTrabalho = async function() {
     custoUnitario:calc.custoUnitario,
     precoUnitario:calc.precoUnitario,
     custoTotal:calc.custoTotal,
-    precoVenda:parseFloat(document.getElementById('tj-preco-venda').value)||calc.precoFinal,
+    precoVenda:precoVendaFinal, precoLiquido:precoLiquidoReal, comissaoEstimada:comissaoReal, ivaEstimado:precoVendaFinal-precoLiquidoReal, lucroEstimado:lucroReal, ivaAplicado:taxToggleOn,
     filamentos:filamentosRows.map(r=>({...r})),
     insumos:insumosRows.map(r=>({...r}))
   };
   const oldTrab=editTrabalhoId?DB.trabalhos.find(t=>t.id===editTrabalhoId):null;
   const oldQtd=oldTrab?(oldTrab.quantidadeAtacado||1):1;
-  insumosRows.forEach(r=>{
-    const ins=DB.insumos.find(x=>x.id===r.insId);
-    if(ins){
-      const oldRow=oldTrab?oldTrab.insumos?.find(x=>x.insId===r.insId):null;
-      const consumido=(r.qtd||0)*calc.qtd;
-      const consumidoAntes=oldRow?(oldRow.qtd||0)*oldQtd:0;
-      const diff=consumido-consumidoAntes;
-      ins.estoque=Math.max(0,ins.estoque-diff);
-      saveItem('insumos',ins);
-    }
-  });
+  const oldUsage=new Map((oldTrab?.insumos||[]).map(r=>[r.insId,(Number(r.qtd)||0)*oldQtd]));
+  const newUsage=new Map(insumosRows.map(r=>[r.insId,(Number(r.qtd)||0)*calc.qtd]));
+  const allIds=new Set([...oldUsage.keys(),...newUsage.keys()]);
+  for (const insId of allIds) {
+    const ins=DB.insumos.find(x=>x.id===insId); if(!ins) continue;
+    const delta=(newUsage.get(insId)||0)-(oldUsage.get(insId)||0);
+    if(delta>0 && (Number(ins.estoque)||0)<delta){toast(`Stock insuficiente: ${ins.nome}. Disponível: ${ins.estoque}. Necessário: ${delta}.`,'error');return;}
+  }
+  for (const insId of allIds) {
+    const ins=DB.insumos.find(x=>x.id===insId); if(!ins) continue;
+    const delta=(newUsage.get(insId)||0)-(oldUsage.get(insId)||0);
+    ins.estoque=(Number(ins.estoque)||0)-delta;
+    await saveItem('insumos',ins);
+  }
   const idx=DB.trabalhos.findIndex(x=>x.id===obj.id);
   if(idx>=0)DB.trabalhos[idx]=obj; else DB.trabalhos.push(obj);
   await saveItem('trabalhos',obj);
@@ -895,8 +930,9 @@ window.editarTrabalho = function(id) {
   document.getElementById('tj-pos').value=t.posMin||0;
   document.getElementById('tj-frete').value=t.frete||0;
   document.getElementById('tj-marketplace').value=t.marketplace||0;
-  document.getElementById('tj-margem').value=t.margem||40;
-  document.getElementById('margemLabel').textContent=t.margem||40;
+  document.getElementById('tj-margem').value=t.margem??DB.config.margemPadrao;
+  document.getElementById('margemLabel').textContent=t.margem??DB.config.margemPadrao;
+  taxToggleOn=!!t.ivaAplicado; document.getElementById('taxToggle').className='toggle'+(taxToggleOn?' on':'');
   document.getElementById('tj-status').value=t.status||'Pendente';
   document.getElementById('tj-obs').value=t.obs||'';
   document.getElementById('tj-preco-venda').value=t.precoVenda||'';
@@ -912,7 +948,9 @@ window.editarTrabalho = function(id) {
 };
 
 window.deletarTrabalho = async function(id) {
-  if(!confirm('Deletar trabalho?'))return;
+  if(!confirm('Deletar trabalho? O consumo de insumos será devolvido ao stock.'))return;
+  const target=DB.trabalhos.find(t=>t.id===id);
+  if(target){const q=target.quantidadeAtacado||1;for(const row of (target.insumos||[])){const ins=DB.insumos.find(x=>x.id===row.insId);if(ins){ins.estoque=(Number(ins.estoque)||0)+(Number(row.qtd)||0)*q;await saveItem('insumos',ins);}}}
   DB.trabalhos=DB.trabalhos.filter(t=>t.id!==id);
   await deleteItem('trabalhos',id);
   renderTrabalhos(); toast('Removido','warn');
@@ -927,13 +965,13 @@ function renderTrabalhos() {
   }
   const sc={Pendente:'badge-yellow','Em andamento':'badge-blue',Concluído:'badge-green',Entregue:'badge-gray'};
   tb.innerHTML=[...list].reverse().map(t=>{
-    const lucro=(t.precoVenda||0)-(t.custoTotal||0);
+    const lucro=Number.isFinite(t.lucroEstimado)?t.lucroEstimado:null;
     const qtd=t.quantidadeAtacado||1;
     return `<tr>
       <td><strong>${t.nome}</strong></td><td>${t.cliente||'—'}</td><td>${t.data||'—'}</td>
       <td>${t.atacado?`<span class="badge badge-blue">Atacado × ${qtd}</span>`:'—'}</td>
       <td class="mono">${fmt(t.custoTotal)}</td><td class="mono">${fmt(t.precoVenda)}</td>
-      <td class="mono ${lucro>=0?'stock-ok':'stock-low'}">${fmt(lucro)}</td>
+      <td class="mono ${lucro===null?'':(lucro>=0?'stock-ok':'stock-low')}">${lucro===null?'—':fmt(lucro)}</td>
       <td><span class="badge ${sc[t.status]||'badge-gray'}">${t.status}</span></td>
       <td><div class="flex gap-8">
         <button class="btn btn-secondary btn-sm btn-icon" onclick="editarTrabalho('${t.id}')"><i data-lucide="square-pen" class="icon"></i></button>
@@ -967,13 +1005,14 @@ function filtrarPorPeriodo(trabalhos) {
 
 function renderDashboard() {
   const work=filtrarPorPeriodo(DB.trabalhos);
-  const receita=work.reduce((a,t)=>a+(t.precoVenda||0),0);
+  const receita=work.reduce((a,t)=>a+(Number.isFinite(t.precoLiquido)?t.precoLiquido:0),0);
   const custos=work.reduce((a,t)=>a+(t.custoTotal||0),0);
-  const lucro=receita-custos;
+  const lucro=work.reduce((a,t)=>a+(Number.isFinite(t.lucroEstimado)?t.lucroEstimado:0),0);
+  const historicosSemApuracao=work.filter(t=>!Number.isFinite(t.lucroEstimado)||!Number.isFinite(t.precoLiquido)).length;
   const margem=receita>0?(lucro/receita*100):0;
   document.getElementById('dashCards').innerHTML=`
     <div class="card">
-      <div class="card-label">Receita Total</div>
+      <div class="card-label">Receita Líquida</div>
       <div class="card-value blue">${fmt(receita)}</div>
       <div class="card-sub">${work.length} trabalho(s)</div>
     </div>
@@ -991,7 +1030,7 @@ function renderDashboard() {
     </div>`;
   const lowFil=DB.filamentos.filter(f=>f.estoque<=f.estoqueMin);
   const lowIns=DB.insumos.filter(i=>i.estoque<=i.estoqueMin&&i.estoqueMin>0);
-  document.getElementById('dash-alerts').innerHTML=[
+  document.getElementById('dash-alerts').innerHTML=(historicosSemApuracao?`<div class="alert alert-warn">${historicosSemApuracao} registo(s) antigo(s) não têm IVA/comissões discriminados. Foram excluídos dos totais de receita líquida e lucro. Edite-os para recalcular.</div>`:'')+[
     ...lowFil.map(f=>`<div class="alert alert-danger"><i data-lucide="alert-triangle" class="icon"></i><div>Filamento em estoque baixo: <strong>${f.nome}</strong></div></div>`),
     ...lowIns.map(i=>`<div class="alert alert-warn"><i data-lucide="package" class="icon"></i><div>Insumo em estoque baixo: <strong>${i.nome}</strong></div></div>`)
   ].join('');
@@ -1019,19 +1058,19 @@ function renderDashChart() {
     else if(group==='semana'){const w=getWeek(d);key=`${d.getFullYear()}-S${w}`;}
     else key=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
     if(!groups[key])groups[key]={receita:0,custo:0};
-    groups[key].receita+=t.precoVenda||0;
+    groups[key].receita+=(Number.isFinite(t.precoLiquido)?t.precoLiquido:0);
     groups[key].custo+=t.custoTotal||0;
   });
   const labels=Object.keys(groups).sort();
   const receitas=labels.map(k=>groups[k].receita);
   const custosList=labels.map(k=>groups[k].custo);
-  const lucros=labels.map((_,i)=>receitas[i]-custosList[i]);
+  const lucros=labels.map((_,i)=>{const rows=work.filter(t=>{if(!t.data)return false;const d=new Date(t.data+'T00:00:00');let k;if(group==='dia')k=t.data;else if(group==='semana')k=`${d.getFullYear()}-S${getWeek(d)}`;else k=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;return k===labels[i];});return rows.reduce((a,t)=>a+((Number.isFinite(t.lucroEstimado)?t.lucroEstimado:0)),0);});
   const ctx=document.getElementById('dashChart').getContext('2d');
   if(dashChartInstance)dashChartInstance.destroy();
   dashChartInstance=new Chart(ctx,{
     type:'bar',
     data:{labels,datasets:[
-      {label:'Receita',data:receitas,backgroundColor:'rgba(59,130,246,.7)',borderRadius:4},
+      {label:'Receita líquida',data:receitas,backgroundColor:'rgba(59,130,246,.7)',borderRadius:4},
       {label:'Custos',data:custosList,backgroundColor:'rgba(239,68,68,.7)',borderRadius:4},
       {label:'Lucro',data:lucros,backgroundColor:'rgba(34,197,94,.7)',borderRadius:4}
     ]},
@@ -1053,7 +1092,7 @@ window.renderCalcDropdowns = function() {
 window.calcMatCalc = function() {
   const matId=document.getElementById('c-mat').value;
   const peso=parseFloat(document.getElementById('c-peso').value)||0;
-  if(matId&&peso>0){const f=DB.filamentos.find(x=>x.id===matId);if(f)document.getElementById('c-fil').value=(f.custoPorGrama*peso).toFixed(2);}
+  if(matId&&peso>0){const f=DB.filamentos.find(x=>x.id===matId);if(f)document.getElementById('c-fil').value=(f.custoPorGrama*peso).toFixed(4);}
   calcCalc();
 };
 window.toggleCalcTax = function() {
@@ -1062,27 +1101,23 @@ window.toggleCalcTax = function() {
   calcCalc();
 };
 window.calcCalc = function() {
-  const fil=parseFloat(document.getElementById('c-fil').value)||0;
+  const fil=Math.max(0,parseFloat(document.getElementById('c-fil').value)||0);
   const h=parseFloat(document.getElementById('c-tempo-h').value)||0;
   const m=parseFloat(document.getElementById('c-tempo-m').value)||0;
   const totalH=h+m/60;
-  const ins=parseFloat(document.getElementById('c-insumos').value)||0;
-  const frete=parseFloat(document.getElementById('c-frete').value)||0;
-  const maoH=parseFloat(document.getElementById('c-mao-h').value)||0;
-  const maoMin=parseFloat(document.getElementById('c-mao-min').value)||0;
-  const marketplace=(parseFloat(document.getElementById('c-marketplace').value)||0)/100;
-  const margem=(parseFloat(document.getElementById('c-margem').value)||40)/100;
+  const ins=Math.max(0,parseFloat(document.getElementById('c-insumos').value)||0);
+  const frete=Math.max(0,parseFloat(document.getElementById('c-frete').value)||0);
+  const maoH=Math.max(0,parseFloat(document.getElementById('c-mao-h').value)||0);
+  const maoMin=Math.max(0,parseFloat(document.getElementById('c-mao-min').value)||0);
+  const marketplace=Math.max(0,parseFloat(document.getElementById('c-marketplace').value)||0);
+  const margem=document.getElementById('c-margem').value===''?DB.config.margemPadrao:Math.max(0,parseFloat(document.getElementById('c-margem').value)||0);
   const impId=document.getElementById('c-imp').value;
   const imp=DB.impressoras.find(x=>x.id===impId);
-  const custoElet=imp?imp.custEletricoH*totalH:0;
-  const custoDepr=imp?imp.depreciacaoPorH*totalH:0;
+  const custoElet=imp?(Math.max(0,imp.potencia||0)/1000*DB.config.kwh)*totalH:(imp?imp.custEletricoH*totalH:0);
+  const custoDepr=imp?(imp.depreciacaoPorH||0)*totalH:0;
   const custoMao=maoH*(maoMin/60);
-  const custoTotal=fil+ins+custoElet+custoDepr+custoMao+frete;
-  const precoMargem=margem<1?custoTotal/(1-margem):custoTotal*2;
-  const precoMkt=marketplace>0?precoMargem/(1-marketplace):precoMargem;
-  const taxa=calcTaxOn?DB.config.impostoTaxa/100:0;
-  const precoFinal=precoMkt*(1+taxa);
-  const lucroEstimado=precoFinal-custoTotal;
+  const custoProducao=(fil+ins+custoElet+custoDepr+custoMao);
+  const prec=calcularPreco(custoProducao,frete,margem,marketplace,calcTaxOn?DB.config.impostoTaxa:0,calcTaxOn);
   document.getElementById('calcRows').innerHTML=`
     <div class="calc-row"><span class="calc-label">Filamento</span><span class="calc-value">${fmt(fil)}</span></div>
     <div class="calc-row"><span class="calc-label">Insumos</span><span class="calc-value">${fmt(ins)}</span></div>
@@ -1090,28 +1125,14 @@ window.calcCalc = function() {
     <div class="calc-row"><span class="calc-label">Depreciação</span><span class="calc-value">${fmt(custoDepr)}</span></div>
     <div class="calc-row"><span class="calc-label">Mão de obra</span><span class="calc-value">${fmt(custoMao)}</span></div>
     <div class="calc-row"><span class="calc-label">Frete</span><span class="calc-value">${fmt(frete)}</span></div>
-    <div style="border-top:1px solid var(--border);margin:8px 0 12px"></div>
-    <div class="calc-row"><span class="fw-700" style="font-size:14px">Custo Total</span><span class="fw-700" style="font-size:14px">${fmt(custoTotal)}</span></div>
-    <div style="background:var(--bg3);border-radius:var(--radius);padding:12px;margin-top:12px;">
-      <div class="calc-row" style="border-bottom:1px solid var(--border);padding-bottom:8px"><span class="calc-label">Break-even</span><span class="calc-value">${fmt(custoTotal)}</span></div>
-      <div class="calc-row" style="padding-top:8px"><span class="calc-label">Com margem</span><span class="calc-value">${fmt(precoMargem)}</span></div>
-    </div>
-    <div style="background:rgba(249,115,22,.08);border:1px solid rgba(249,115,22,.2);border-radius:var(--radius);padding:16px;margin-top:12px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <span style="font-size:13px;color:var(--text2)">Preço Final</span>
-        <span style="font-size:24px;font-weight:800;color:var(--orange)">${fmt(precoFinal)}</span>
-      </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
-        <span style="font-size:12px;color:var(--text3)">Lucro estimado</span>
-        <span style="font-size:13px;font-weight:600;color:${lucroEstimado>=0?'var(--green)':'var(--red)'}">${fmt(lucroEstimado)} (${custoTotal>0?(lucroEstimado/precoFinal*100).toFixed(1):'0'}%)</span>
-      </div>
-    </div>`;
+    <div class="calc-row"><span class="fw-700">Custo total</span><span class="fw-700">${fmt(custoProducao+frete)}</span></div>
+    ${prec.valido?`<div class="calc-row"><span class="calc-label">Preço sem IVA</span><span class="calc-value">${fmt(prec.precoLiquido)}</span></div><div class="calc-row"><span class="calc-label">Comissão estimada</span><span class="calc-value">${fmt(prec.comissao)}</span></div>${calcTaxOn?`<div class="calc-row"><span class="calc-label">IVA (${DB.config.impostoTaxa}%)</span><span class="calc-value">${fmt(prec.valorIVA)}</span></div>`:''}<div class="calc-row"><span class="calc-label">Lucro estimado</span><span class="calc-value">${fmt(prec.lucro)}</span></div><div class="calc-row"><span class="fw-700">Preço final</span><span class="fw-700" style="color:var(--orange)">${fmt(prec.precoFinal)}</span></div>`:`<div class="alert alert-danger">${prec.erro}</div>`}`;
 };
 window.limparCalc = function() {
   ['c-fil','c-peso','c-tempo-h','c-tempo-m','c-insumos','c-frete','c-mao-h','c-mao-min','c-marketplace'].forEach(f=>document.getElementById(f).value='');
   document.getElementById('c-mat').value=''; document.getElementById('c-imp').value='';
   document.getElementById('c-margem').value=40; document.getElementById('cMargemLabel').textContent=40;
-  calcTaxOn=false; document.getElementById('calcTaxToggle').className='toggle'; calcCalc();
+  calcTaxOn=true; document.getElementById('calcTaxToggle').className='toggle on'; calcCalc();
 };
 window.salvarComoTrabalho = function() {
   novoTrabalho();
@@ -1123,6 +1144,60 @@ window.salvarComoTrabalho = function() {
   document.getElementById('margemLabel').textContent=document.getElementById('c-margem').value;
   toast('Dados copiados — complete e salve!','info');
 };
+
+// ── CLIENTES & ENCOMENDAS ──
+window.novoCliente = async function() {
+  const nome=prompt('Nome do cliente / empresa:'); if(!nome||!nome.trim())return;
+  const email=prompt('Email (opcional):')||'';
+  const telefone=prompt('Telefone (opcional):')||'';
+  const nif=prompt('NIF (opcional):')||'';
+  const c={id:uid(),nome:nome.trim(),email,telefone,nif,notas:'',criadoEm:new Date().toISOString()};
+  DB.clientes.push(c); await saveItem('clientes',c); renderClientes(); toast('Cliente criado!');
+};
+window.editarCliente = async function(id) {
+  const c=DB.clientes.find(x=>x.id===id); if(!c)return;
+  const nome=prompt('Nome do cliente:',c.nome); if(!nome||!nome.trim())return;
+  c.nome=nome.trim(); c.email=prompt('Email:',c.email||'')||''; c.telefone=prompt('Telefone:',c.telefone||'')||''; c.nif=prompt('NIF:',c.nif||'')||'';
+  await saveItem('clientes',c); renderClientes(); toast('Cliente atualizado!');
+};
+window.apagarCliente = async function(id) {
+  const ligado=DB.encomendas.some(e=>e.clienteId===id)||DB.trabalhos.some(t=>t.clienteId===id);
+  if(ligado){toast('Este cliente está associado a trabalhos/encomendas. Não pode ser apagado.','warn');return;}
+  if(!confirm('Apagar cliente?'))return;
+  DB.clientes=DB.clientes.filter(c=>c.id!==id); await deleteItem('clientes',id); renderClientes();
+};
+function renderClientes(){
+  const tb=document.getElementById('tabelaClientes'); if(!tb)return;
+  tb.innerHTML=DB.clientes.length?[...DB.clientes].sort((a,b)=>a.nome.localeCompare(b.nome)).map(c=>`<tr><td><strong>${c.nome}</strong></td><td>${c.email||'—'}</td><td>${c.telefone||'—'}</td><td>${c.nif||'—'}</td><td>${DB.encomendas.filter(e=>e.clienteId===c.id).length}</td><td><button class="btn btn-secondary btn-sm" onclick="editarCliente('${c.id}')">Editar</button> <button class="btn btn-danger btn-sm" onclick="apagarCliente('${c.id}')">Apagar</button></td></tr>`).join(''):'<tr><td colspan="6">Ainda não existem clientes cadastrados.</td></tr>';
+}
+window.novaEncomenda = async function(){
+  if(!DB.clientes.length){toast('Cadastre primeiro um cliente.','warn');goTo('clientes');return;}
+  const nomeCliente=prompt('Nome exato do cliente:\n'+DB.clientes.map(c=>c.nome).join('\n')); if(!nomeCliente)return;
+  const cliente=DB.clientes.find(c=>c.nome.toLowerCase()===nomeCliente.trim().toLowerCase()); if(!cliente){toast('Cliente não encontrado.','error');return;}
+  const clienteId=cliente.id;
+  const titulo=prompt('Descrição da encomenda:'); if(!titulo||!titulo.trim())return;
+  const valor=Number(prompt('Valor acordado (€):','0')); if(!Number.isFinite(valor)||valor<0){toast('Valor inválido.','error');return;}
+  const sinal=Number(prompt('Valor de sinal recebido (€):','0'))||0;
+  const e={id:uid(),codigo:'ENC-'+Date.now().toString().slice(-6),clienteId,clienteNome:cliente.nome,titulo:titulo.trim(),valor,sinal:Math.max(0,Math.min(valor,sinal)),estado:'A confirmar',data:new Date().toISOString().slice(0,10),prazo:'',notas:''};
+  DB.encomendas.push(e); await saveItem('encomendas',e); renderEncomendas(); toast('Encomenda criada!');
+};
+window.atualizarEncomenda = async function(id){
+  const e=DB.encomendas.find(x=>x.id===id); if(!e)return;
+  const estados=['A confirmar','A aguardar sinal','Em produção','Pronta','Entregue','Cancelada'];
+  const estado=prompt('Estado: '+estados.join(' / '),e.estado); if(!estado)return;
+  if(!estados.includes(estado)){toast('Estado inválido.','error');return;}
+  e.estado=estado;
+  const recebido=prompt('Total recebido até agora (€):',String(e.sinal||0)); if(recebido!==null){const n=Number(recebido);if(Number.isFinite(n)&&n>=0&&n<=e.valor)e.sinal=n;}
+  await saveItem('encomendas',e); renderEncomendas();
+};
+window.apagarEncomenda = async function(id){if(!confirm('Apagar esta encomenda?'))return;DB.encomendas=DB.encomendas.filter(e=>e.id!==id);await deleteItem('encomendas',id);renderEncomendas();};
+function renderEncomendas(){
+ const tb=document.getElementById('tabelaEncomendas');if(!tb)return;
+ tb.innerHTML=DB.encomendas.length?[...DB.encomendas].sort((a,b)=>b.data.localeCompare(a.data)).map(e=>`<tr><td><strong>${e.codigo}</strong><div class="text-muted">${e.titulo}</div></td><td>${e.clienteNome}</td><td>${e.data}</td><td>${fmt(e.valor)}</td><td>${fmt(e.sinal)}</td><td>${fmt(Math.max(0,e.valor-e.sinal))}</td><td><span class="badge badge-blue">${e.estado}</span></td><td><button class="btn btn-secondary btn-sm" onclick="atualizarEncomenda('${e.id}')">Atualizar</button> <button class="btn btn-danger btn-sm" onclick="apagarEncomenda('${e.id}')">×</button></td></tr>`).join(''):'<tr><td colspan="8">Ainda não existem encomendas.</td></tr>';
+ const total=DB.encomendas.filter(e=>e.estado!=='Cancelada').reduce((a,e)=>a+e.valor,0);
+ const pend=DB.encomendas.filter(e=>e.estado!=='Cancelada').reduce((a,e)=>a+Math.max(0,e.valor-e.sinal),0);
+ document.getElementById('encomendasResumo').innerHTML=`<div class="cards-grid"><div class="card"><div class="card-label">Valor contratado</div><div class="card-value">${fmt(total)}</div></div><div class="card"><div class="card-label">Por receber</div><div class="card-value orange">${fmt(pend)}</div></div><div class="card"><div class="card-label">Encomendas ativas</div><div class="card-value">${DB.encomendas.filter(e=>!['Entregue','Cancelada'].includes(e.estado)).length}</div></div></div>`;
+}
 
 // ── RELATÓRIOS ──
 window.toggleCustomPeriod = function() {
@@ -1157,7 +1232,7 @@ window.previewRelatorio = function() {
   if(tipo==='trabalhos'){
     html=`<div class="table-wrap"><table>
       <thead><tr><th>Trabalho</th><th>Cliente</th><th>Data</th><th>Qtd</th><th>Custo</th><th>Venda</th><th>Lucro</th><th>Status</th></tr></thead>
-      <tbody>${trab.map(t=>`<tr><td>${t.nome}</td><td>${t.cliente||'—'}</td><td>${t.data||'—'}</td><td>${t.atacado?('Atacado × '+(t.quantidadeAtacado||1)):'—'}</td><td class="mono">${fmt(t.custoTotal)}</td><td class="mono">${fmt(t.precoVenda)}</td><td class="mono">${fmt((t.precoVenda||0)-(t.custoTotal||0))}</td><td>${t.status}</td></tr>`).join('')}</tbody>
+      <tbody>${trab.map(t=>`<tr><td>${t.nome}</td><td>${t.cliente||'—'}</td><td>${t.data||'—'}</td><td>${t.atacado?('Atacado × '+(t.quantidadeAtacado||1)):'—'}</td><td class="mono">${fmt(t.custoTotal)}</td><td class="mono">${fmt(t.precoVenda)}</td><td class="mono">${(Number.isFinite(t.lucroEstimado)?fmt(t.lucroEstimado):'—')}</td><td>${t.status}</td></tr>`).join('')}</tbody>
     </table></div>`;
   } else if(tipo==='materiais'){
     html=`<p style="margin-bottom:12px;font-weight:600">Filamentos</p>
@@ -1189,7 +1264,7 @@ window.exportExcel = function() {
   const wb=XLSX.utils.book_new();
   if(tipo==='trabalhos'||tipo==='financeiro'){
     const data=[['Trabalho','Cliente','Data','Atacado','Qtd','Custo','Venda','Lucro','Status'],
-      ...trab.map(t=>[t.nome,t.cliente||'',t.data||'',t.atacado?'Sim':'Não',t.quantidadeAtacado||1,t.custoTotal||0,t.precoVenda||0,(t.precoVenda||0)-(t.custoTotal||0),t.status])];
+      ...trab.map(t=>[t.nome,t.cliente||'',t.data||'',t.atacado?'Sim':'Não',t.quantidadeAtacado||1,t.custoTotal||0,t.precoVenda||0,(Number.isFinite(t.lucroEstimado)?t.lucroEstimado:null),t.status])];
     XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(data),'Trabalhos');
   }
   if(tipo==='materiais'){
@@ -1207,7 +1282,7 @@ window.exportPDF = function() {
   if(tipo==='trabalhos'){
     tableHTML=`<table border="1" style="width:100%;border-collapse:collapse;font-size:12px">
       <thead style="background:#f0f0f0"><tr><th>Trabalho</th><th>Cliente</th><th>Data</th><th>Qtd</th><th>Custo</th><th>Venda</th><th>Lucro</th><th>Status</th></tr></thead>
-      <tbody>${trab.map(t=>`<tr><td>${t.nome}</td><td>${t.cliente||'—'}</td><td>${t.data||'—'}</td><td>${t.atacado?('Atacado × '+(t.quantidadeAtacado||1)):'—'}</td><td>${fmt(t.custoTotal)}</td><td>${fmt(t.precoVenda)}</td><td>${fmt((t.precoVenda||0)-(t.custoTotal||0))}</td><td>${t.status}</td></tr>`).join('')}</tbody></table>`;
+      <tbody>${trab.map(t=>`<tr><td>${t.nome}</td><td>${t.cliente||'—'}</td><td>${t.data||'—'}</td><td>${t.atacado?('Atacado × '+(t.quantidadeAtacado||1)):'—'}</td><td>${fmt(t.custoTotal)}</td><td>${fmt(t.precoVenda)}</td><td>${(Number.isFinite(t.lucroEstimado)?fmt(t.lucroEstimado):'—')}</td><td>${t.status}</td></tr>`).join('')}</tbody></table>`;
   } else if(tipo==='materiais'){
     tableHTML=`<h3>Filamentos</h3><table border="1" style="width:100%;border-collapse:collapse;font-size:12px">
       <thead style="background:#f0f0f0"><tr><th>Nome</th><th>Tipo</th><th>Preço</th><th>Custo/g</th><th>Estoque</th></tr></thead>
@@ -1706,6 +1781,8 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;heigh
       <div class="nav-item" data-page="trabalhos" onclick="goTo('trabalhos')"><span class="nav-icon"><i data-lucide="briefcase" class="icon-sm"></i></span> Trabalhos</div>
       <div class="nav-item" data-page="novo-trabalho" onclick="novoTrabalho()"><span class="nav-icon"><i data-lucide="file-plus" class="icon-sm"></i></span> Novo Trabalho</div>
       <div class="nav-item" data-page="calculadora" onclick="goTo('calculadora')"><span class="nav-icon"><i data-lucide="calculator" class="icon-sm"></i></span> Calculadora</div>
+      <div class="nav-item" data-page="clientes" onclick="goTo('clientes')"><span class="nav-icon"><i data-lucide="users" class="icon-sm"></i></span> Clientes</div>
+      <div class="nav-item" data-page="encomendas" onclick="goTo('encomendas')"><span class="nav-icon"><i data-lucide="clipboard-list" class="icon-sm"></i></span> Encomendas</div>
       <div class="nav-item" data-page="materiais" onclick="goTo('materiais')"><span class="nav-icon"><i data-lucide="layers" class="icon-sm"></i></span> Materiais<span class="nav-badge" id="badge-materiais" style="display:none">!</span></div>
       <div class="nav-item" data-page="insumos" onclick="goTo('insumos')"><span class="nav-icon"><i data-lucide="package" class="icon-sm"></i></span> Insumos<span class="nav-badge" id="badge-insumos" style="display:none">!</span></div>
       <div class="nav-item" data-page="impressoras" onclick="goTo('impressoras')"><span class="nav-icon"><i data-lucide="printer" class="icon-sm"></i></span> Impressoras</div>
@@ -1794,7 +1871,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;heigh
           <div class="section-body">
             <div class="form-grid mb-16">
               <div class="field"><label>Nome do Trabalho</label><input id="tj-nome" placeholder="Ex: Miniatura Dragão"></div>
-              <div class="field"><label>Cliente</label><input id="tj-cliente" placeholder="Nome do cliente"></div>
+              <div class="field"><label>Cliente</label><input id="tj-cliente" list="listaClientesTrabalho" placeholder="Nome do cliente"><datalist id="listaClientesTrabalho"></datalist></div>
               <div class="field"><label>Data</label><input type="date" id="tj-data"></div>
               <div class="field"><label>Impressora</label><select id="tj-impressora"><option value="">Selecionar...</option></select></div>
               <div class="field"><label>Tempo de Impressão (h)</label><input type="number" id="tj-tempo-h" min="0" step="0.5" placeholder="0" oninput="calcTrabalho()"></div>
@@ -1840,7 +1917,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;heigh
                 <div class="breakdown">
                   <div class="field mb-16">
                     <label>Margem de Lucro: <span id="margemLabel">40</span>%</label>
-                    <input type="range" id="tj-margem" min="0" max="200" value="40" oninput="document.getElementById('margemLabel').textContent=this.value;calcTrabalho()">
+                    <input type="range" id="tj-margem" min="0" max="90" value="40" oninput="document.getElementById('margemLabel').textContent=this.value;calcTrabalho()">
                   </div>
                   <div class="field mb-16">
                     <label>Taxa de Marketplace (%)</label>
@@ -1890,7 +1967,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;heigh
               </div>
               <div class="field mb-16">
                 <label>Margem de Lucro: <span id="cMargemLabel">40</span>%</label>
-                <input type="range" id="c-margem" min="0" max="200" value="40" oninput="document.getElementById('cMargemLabel').textContent=this.value;calcCalc()">
+                <input type="range" id="c-margem" min="0" max="90" value="40" oninput="document.getElementById('cMargemLabel').textContent=this.value;calcCalc()">
               </div>
               <div class="field mb-16"><label>Taxa de Marketplace (%)</label><input type="number" id="c-marketplace" step="0.1" placeholder="0" oninput="calcCalc()"></div>
               <div class="toggle-wrap mb-16" onclick="toggleCalcTax()">
@@ -1972,6 +2049,19 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;heigh
         </div>
       </div>
 
+      <!-- CLIENTES -->
+      <div class="page" id="page-clientes">
+        <div class="section-header" style="background:none;padding:0;margin-bottom:16px"><span></span><button class="btn btn-primary" onclick="novoCliente()">+ Novo Cliente</button></div>
+        <div class="section"><div class="section-header"><span class="section-title"><i data-lucide="users" class="icon"></i> Base de Clientes</span></div><div class="section-body" style="padding:0"><div class="table-wrap"><table><thead><tr><th>Nome</th><th>Email</th><th>Telefone</th><th>NIF</th><th>Encomendas</th><th></th></tr></thead><tbody id="tabelaClientes"></tbody></table></div></div></div>
+      </div>
+
+      <!-- ENCOMENDAS -->
+      <div class="page" id="page-encomendas">
+        <div class="section-header" style="background:none;padding:0;margin-bottom:16px"><span></span><button class="btn btn-primary" onclick="novaEncomenda()">+ Nova Encomenda</button></div>
+        <div id="encomendasResumo"></div>
+        <div class="section"><div class="section-header"><span class="section-title"><i data-lucide="clipboard-list" class="icon"></i> Pipeline de Encomendas</span></div><div class="section-body" style="padding:0"><div class="table-wrap"><table><thead><tr><th>Referência / Produto</th><th>Cliente</th><th>Data</th><th>Valor</th><th>Recebido</th><th>Por receber</th><th>Estado</th><th></th></tr></thead><tbody id="tabelaEncomendas"></tbody></table></div></div></div>
+      </div>
+
       <!-- RELATÓRIOS -->
       <div class="page" id="page-relatorios">
         <div class="section">
@@ -2026,7 +2116,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;heigh
             <div class="section-header"><span class="section-title"><i data-lucide="receipt" class="icon"></i> Impostos</span></div>
             <div class="section-body">
               <div class="field mb-16"><label>Nome do Imposto</label><input id="cfg-imposto-nome" placeholder="Ex: IVA, ICMS, Sales Tax"></div>
-              <div class="field mb-16"><label>Alíquota (%)</label><input type="number" id="cfg-imposto-taxa" min="0" max="100" step="0.1"></div>
+              <div class="field mb-16"><label>Alíquota (%)</label><input type="number" id="cfg-imposto-taxa" min="0" max="99.9" step="0.1"></div><div class="alert alert-info" style="font-size:12px"><i data-lucide="info" class="icon"></i><div>O IVA é tratado como valor cobrado ao cliente, não como lucro. Confirme com a sua contabilidade a taxa aplicável e a base de incidência das comissões.</div></div>
             </div>
           </div>
           <div class="section">
